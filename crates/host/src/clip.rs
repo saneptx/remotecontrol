@@ -22,6 +22,19 @@ pub fn downloads_dir() -> PathBuf {
     {
         rc_windows::clipboard::user_downloads_dir()
     }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("RC_DOWNLOADS").is_none() {
+        // 中文系统里“下载”文件夹不叫 Downloads
+        if let Some(d) = std::process::Command::new("xdg-user-dir")
+            .arg("DOWNLOAD")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return PathBuf::from(d);
+        }
+    }
     #[cfg(not(windows))]
     {
         std::env::var_os("RC_DOWNLOADS")
@@ -49,6 +62,10 @@ fn backend(on_change: Box<dyn Fn(ClipEvent) + Send>) -> Box<dyn ClipboardBackend
     #[cfg(target_os = "macos")]
     if !crate::test_source() {
         return Box::new(crate::mac::clipboard::Clipboard::spawn(on_change));
+    }
+    #[cfg(target_os = "linux")]
+    if !crate::test_source() {
+        return Box::new(rc_linux::clipboard::Clipboard::spawn(on_change));
     }
     #[cfg(not(windows))]
     {
@@ -166,6 +183,19 @@ pub fn run(stream: TcpStream) {
                 }
             }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ClipboardBackend for rc_linux::clipboard::Clipboard {
+    fn set(&self, data: ClipData) {
+        rc_linux::clipboard::Clipboard::set(self, data)
+    }
+    fn set_files(&self, paths: Vec<PathBuf>) {
+        rc_linux::clipboard::Clipboard::set_files(self, paths)
+    }
+    fn files(&self) -> Vec<PathBuf> {
+        rc_linux::clipboard::Clipboard::files(self)
     }
 }
 

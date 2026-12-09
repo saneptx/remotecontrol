@@ -4,11 +4,9 @@
 
 use rc_protocol::data::ClipData;
 use std::path::PathBuf;
-#[cfg(any(target_os = "macos", windows))]
 use std::sync::{Arc, Mutex};
 
 /// 本机最近一次复制的文件（之后又复制了别的内容、或写入了远端内容则清空）。
-#[cfg(any(target_os = "macos", windows))]
 type PendingFiles = Arc<Mutex<Option<Vec<PathBuf>>>>;
 
 #[cfg(target_os = "macos")]
@@ -18,24 +16,46 @@ pub use win::LocalClipboard;
 #[cfg(target_os = "linux")]
 pub use linux::LocalClipboard;
 
-/// Linux：剪贴板同步尚未实现（占位，不同步）。
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use rc_linux::clipboard::Clipboard;
+    use rc_protocol::data::ClipEvent;
 
-    pub struct LocalClipboard;
+    pub struct LocalClipboard(Clipboard, PendingFiles);
 
     impl LocalClipboard {
-        pub fn spawn(_on_change: Box<dyn Fn(ClipData) + Send>) -> Self {
-            Self
+        pub fn spawn(on_change: Box<dyn Fn(ClipData) + Send>) -> Self {
+            let files: PendingFiles = Arc::default();
+            let f = files.clone();
+            Self(
+                Clipboard::spawn(Box::new(move |ev| match ev {
+                    ClipEvent::Files(p) => *f.lock().unwrap() = Some(p),
+                    ClipEvent::Data(d) => {
+                        *f.lock().unwrap() = None;
+                        on_change(d)
+                    }
+                })),
+                files,
+            )
         }
-        pub fn set(&self, _d: &ClipData) {}
-        pub fn set_files(&self, _paths: &[PathBuf]) {}
+
+        pub fn set(&self, d: &ClipData) {
+            self.0.set(d.clone());
+            *self.1.lock().unwrap() = None;
+        }
+
+        pub fn set_files(&self, paths: &[PathBuf]) {
+            self.0.set_files(paths.to_vec());
+            *self.1.lock().unwrap() = None;
+        }
+
         pub fn take_files(&self) -> Option<Vec<PathBuf>> {
-            None
+            self.1.lock().unwrap().take()
         }
+
         pub fn pending_files(&self) -> Option<Vec<PathBuf>> {
-            None
+            self.1.lock().unwrap().clone()
         }
     }
 

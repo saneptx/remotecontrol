@@ -1,0 +1,12 @@
+[package]
+name = "rc-linux"
+version.workspace = true
+edition.workspace = true
+description = "Linux 共用代码：X11 剪贴板"
+
+[dependencies]
+rc-protocol.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xfixes"] }
+libc = "0.2"

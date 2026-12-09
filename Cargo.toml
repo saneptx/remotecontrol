@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/protocol", "crates/audio", "crates/host", "crates/client", "crates/macos", "crates/windows"]
+members = ["crates/protocol", "crates/audio", "crates/host", "crates/client", "crates/macos", "crates/windows", "crates/linux"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ rc-protocol = { path = "crates/protocol" }
 rc-audio = { path = "crates/audio" }
 rc-macos = { path = "crates/macos" }
 rc-windows = { path = "crates/windows" }
+rc-linux = { path = "crates/linux" }
 
 [profile.release]
 opt-level = 3
