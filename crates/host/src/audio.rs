@@ -1,5 +1,6 @@
 //! 声音采集（被控端）：Windows 上用 WASAPI 按进程环回录下各程序正在播放的声音，打包成 PCM 发给控制端。
-//! macOS 上用 ScreenCaptureKit 采集系统声音；测试图像源模式发送 440 Hz 测试音。
+//! macOS 上用 ScreenCaptureKit 采集系统声音；Linux 上从 PipeWire / PulseAudio 的默认输出监听源录音；
+//! 测试图像源模式发送 440 Hz 测试音。
 
 use rc_protocol::audio::{self, MAX_FRAMES};
 use std::net::UdpSocket;
@@ -273,7 +274,100 @@ fn run(udp: UdpSocket, alive: &AtomicBool) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn run(udp: UdpSocket, alive: &AtomicBool) -> anyhow::Result<()> {
+    if crate::test_source() {
+        return run_tone(udp, alive);
+    }
+    pulse::run(udp, alive)
+}
+
+/// 通过 libpulse-simple 录默认输出设备的监听源（PipeWire 自带 PulseAudio 兼容层）。运行时动态加载，不需要开发包。
+#[cfg(target_os = "linux")]
+mod pulse {
+    use super::Sender;
+    use anyhow::{bail, Context, Result};
+    use std::ffi::{c_char, c_int, c_void};
+    use std::net::UdpSocket;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[repr(C)]
+    struct SampleSpec {
+        format: u32,
+        rate: u32,
+        channels: u8,
+    }
+
+    #[repr(C)]
+    struct BufferAttr {
+        maxlength: u32,
+        tlength: u32,
+        prebuf: u32,
+        minreq: u32,
+        fragsize: u32,
+    }
+
+    const SAMPLE_S16LE: u32 = 3;
+    const STREAM_RECORD: u32 = 2;
+    const RATE: u32 = 48_000;
+    /// 每次读 10 ms
+    const FRAMES: usize = 480;
+
+    type New = unsafe extern "C" fn(
+        *const c_char,
+        *const c_char,
+        u32,
+        *const c_char,
+        *const c_char,
+        *const SampleSpec,
+        *const c_void,
+        *const BufferAttr,
+        *mut c_int,
+    ) -> *mut c_void;
+    type Read = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_int) -> c_int;
+    type Free = unsafe extern "C" fn(*mut c_void);
+
+    pub fn run(udp: UdpSocket, alive: &AtomicBool) -> Result<()> {
+        unsafe {
+            let lib = libloading::Library::new("libpulse-simple.so.0").context("加载 libpulse-simple.so.0 失败")?;
+            let new: libloading::Symbol<New> = lib.get(b"pa_simple_new\0")?;
+            let read: libloading::Symbol<Read> = lib.get(b"pa_simple_read\0")?;
+            let free: libloading::Symbol<Free> = lib.get(b"pa_simple_free\0")?;
+            let spec = SampleSpec { format: SAMPLE_S16LE, rate: RATE, channels: 2 };
+            // 每 10 ms 交一次数据，延迟低
+            let attr = BufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: (FRAMES * 4) as u32 };
+            let mut err = 0;
+            let s = new(
+                std::ptr::null(),
+                c"SuperControl".as_ptr(),
+                STREAM_RECORD,
+                c"@DEFAULT_MONITOR@".as_ptr(),
+                c"远程控制声音".as_ptr(),
+                &spec,
+                std::ptr::null(),
+                &attr,
+                &mut err,
+            );
+            if s.is_null() {
+                bail!("打开录音失败（PulseAudio 错误 {err}）");
+            }
+            let mut sender = Sender { udp, rate: RATE, seq: 0, pending: Vec::new() };
+            let mut buf = vec![0i16; FRAMES * 2];
+            let mut result = Ok(());
+            while alive.load(Ordering::Relaxed) {
+                if read(s, buf.as_mut_ptr() as *mut c_void, buf.len() * 2, &mut err) < 0 {
+                    result = Err(anyhow::anyhow!("录音中断（PulseAudio 错误 {err}）"));
+                    break;
+                }
+                sender.push(buf.iter().copied());
+            }
+            free(s);
+            result
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn run(udp: UdpSocket, alive: &AtomicBool) -> anyhow::Result<()> {
     run_tone(udp, alive)
 }

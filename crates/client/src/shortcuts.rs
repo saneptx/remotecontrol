@@ -8,6 +8,8 @@
 //! | 显示桌面 | F11 | Win+D |
 //! | 搜索 | ⌘空格（聚焦搜索） | 单按 Win（开始菜单） |
 //!
+//! Linux（GNOME）：切应用 Alt+Tab，切工作区 Super+PageUp / PageDown，总览和搜索都是单按 Super，显示桌面 Super+D。
+//!
 //! 识别用本机的物理键和修饰键状态；输出是对方系统的扫描码（PC Set-1，与 [`crate::keymap`] 一致；
 //! Mac 被控端把 Win 键当 Command、Ctrl 当 Control、Alt 当 Option）。
 
@@ -17,15 +19,23 @@ use winit::keyboard::KeyCode;
 pub enum Os {
     Mac,
     Windows,
+    Linux,
 }
 
 impl Os {
-    pub const LOCAL: Os = if cfg!(target_os = "macos") { Os::Mac } else { Os::Windows };
+    pub const LOCAL: Os = if cfg!(target_os = "macos") {
+        Os::Mac
+    } else if cfg!(target_os = "linux") {
+        Os::Linux
+    } else {
+        Os::Windows
+    };
 
     pub fn parse(s: &str) -> Option<Os> {
         match s {
             "macos" | "mac" => Some(Os::Mac),
             "windows" | "win" => Some(Os::Windows),
+            "linux" => Some(Os::Linux),
             _ => None,
         }
     }
@@ -89,6 +99,13 @@ pub fn detect(local: Os, key: KeyCode, m: Mods) -> Option<Intent> {
             KeyD if m.meta && !m.ctrl && !m.alt && !m.shift => Some(Intent::ShowDesktop),
             _ => None,
         },
+        Os::Linux => match key {
+            Tab if m.alt && !m.ctrl && !m.meta => Some(Intent::AppSwitch { reverse: m.shift }),
+            PageUp if m.meta && !m.ctrl && !m.alt => Some(Intent::DesktopLeft),
+            PageDown if m.meta && !m.ctrl && !m.alt => Some(Intent::DesktopRight),
+            KeyD if m.meta && !m.ctrl && !m.alt && !m.shift => Some(Intent::ShowDesktop),
+            _ => None,
+        },
     }
 }
 
@@ -97,7 +114,7 @@ pub fn is_switch_modifier(local: Os, key: KeyCode) -> bool {
     use KeyCode::*;
     match local {
         Os::Mac => matches!(key, SuperLeft | SuperRight),
-        Os::Windows => matches!(key, AltLeft | AltRight),
+        Os::Windows | Os::Linux => matches!(key, AltLeft | AltRight),
     }
 }
 
@@ -114,6 +131,8 @@ const RIGHT: Scan = (0x4d, true);
 const UP: Scan = (0x48, true);
 const KEY_D: Scan = (0x20, false);
 const SPACE: Scan = (0x39, false);
+const PAGE_UP: Scan = (0x49, true);
+const PAGE_DOWN: Scan = (0x51, true);
 const F11: Scan = (0x57, false);
 
 pub const SHIFT_SCAN: Scan = SHIFT;
@@ -123,7 +142,7 @@ pub const TAB_SCAN: Scan = TAB;
 pub fn switch_modifier(remote: Os) -> Scan {
     match remote {
         Os::Mac => WIN,
-        Os::Windows => ALT,
+        Os::Windows | Os::Linux => ALT,
     }
 }
 
@@ -141,6 +160,10 @@ pub fn chord(remote: Os, intent: Intent) -> Option<(Vec<Scan>, Scan)> {
         (Os::Mac, Intent::Overview) => (vec![CTRL], UP),
         (Os::Mac, Intent::ShowDesktop) => (vec![], F11),
         (Os::Mac, Intent::Search) => (vec![WIN], SPACE),
+        (Os::Linux, Intent::DesktopLeft) => (vec![WIN], PAGE_UP),
+        (Os::Linux, Intent::DesktopRight) => (vec![WIN], PAGE_DOWN),
+        (Os::Linux, Intent::Overview | Intent::Search) => (vec![], WIN),
+        (Os::Linux, Intent::ShowDesktop) => (vec![WIN], KEY_D),
     })
 }
 
@@ -187,6 +210,9 @@ mod tests {
         assert_eq!(chord(Os::Mac, Intent::DesktopLeft), Some((vec![CTRL], LEFT)));
         assert_eq!(chord(Os::Mac, Intent::Search), Some((vec![WIN], SPACE)));
         assert_eq!(chord(Os::Windows, Intent::Search), Some((vec![], WIN)));
+        assert_eq!(chord(Os::Linux, Intent::DesktopRight), Some((vec![WIN], PAGE_DOWN)));
+        assert_eq!(chord(Os::Linux, Intent::Search), Some((vec![], WIN)));
+        assert_eq!(switch_modifier(Os::Linux), ALT);
         assert_eq!(switch_modifier(Os::Mac), WIN);
         assert_eq!(switch_modifier(Os::Windows), ALT);
         assert!(is_release_combo(mods(true, true, false, true)));

@@ -274,6 +274,7 @@ pub fn os_label(os: &str) -> &'static str {
     match os {
         "windows" => "Windows",
         "macos" => "macOS",
+        "linux" => "Linux",
         _ => "电脑",
     }
 }

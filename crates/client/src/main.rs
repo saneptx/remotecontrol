@@ -177,8 +177,8 @@ mod app {
         /// 把本机麦克风传给对方（对方需要装虚拟声卡：VB-CABLE / BlackHole）
         #[arg(long)]
         mic: bool,
-        /// 对方的系统（macos / windows），用于翻译切应用、切桌面等快捷键；默认按与本机不同的系统处理
-        #[arg(long, value_parser = ["macos", "windows"])]
+        /// 对方的系统（macos / windows / linux），用于翻译切应用、切桌面等快捷键；默认按与本机不同的系统处理
+        #[arg(long, value_parser = ["macos", "windows", "linux"])]
         host_os: Option<String>,
         /// 不拦截本机的系统快捷键（⌘Tab / Alt+Tab、切桌面等留给本机）
         #[arg(long)]
@@ -314,7 +314,7 @@ mod app {
             .build()?;
         let args_remote_os = args.host_os.as_deref().and_then(Os::parse).unwrap_or(match Os::LOCAL {
             Os::Mac => Os::Windows,
-            Os::Windows => Os::Mac,
+            Os::Windows | Os::Linux => Os::Mac,
         });
         let mut app = App {
             video_size: (conn.width, conn.height),

@@ -1754,7 +1754,7 @@ fn spawn_viewer(
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("view").arg(addr.to_string());
     // Mac 控制任何系统时都按习惯互换；Windows 只在控制 Mac 时互换（控制 Windows 时 Ctrl 就是 Ctrl）
-    if let Some(os) = host_os.filter(|o| matches!(*o, "macos" | "windows")) {
+    if let Some(os) = host_os.filter(|o| matches!(*o, "macos" | "windows" | "linux")) {
         cmd.arg("--host-os").arg(os);
     }
     if !settings.system_keys {

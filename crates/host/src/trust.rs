@@ -63,7 +63,17 @@ pub fn config_dir() -> PathBuf {
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         local.join("RemoteControl")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("RemoteControl");
+        let _ = writable(&dir);
+        dir
+    }
+    #[cfg(target_os = "macos")]
     {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let dir = home.join("Library/Application Support/RemoteControl");
@@ -78,7 +88,20 @@ pub fn computer_name() -> String {
     {
         std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // “设置 → 系统 → 关于”里的设备名称，没有就用主机名
+        let pretty = std::process::Command::new("hostnamectl")
+            .arg("--pretty")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+        pretty
+            .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| "Linux".into())
+    }
+    #[cfg(target_os = "macos")]
     {
         std::process::Command::new("scutil")
             .args(["--get", "ComputerName"])
@@ -179,6 +202,10 @@ pub fn approve_pairing(client: &str, peer: &str, code: &str) -> bool {
         if !crate::test_source() {
             return mac_dialog(client, peer, code);
         }
+        #[cfg(target_os = "linux")]
+        if !crate::test_source() {
+            return linux_dialog(client, peer, code);
+        }
         println!("「{client}」（{peer}）请求配对，配对码 {code}。允许吗？[y/N]");
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("y")
@@ -205,6 +232,23 @@ fn mac_dialog(client: &str, peer: &str, code: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Linux：zenity 对话框确认配对（Ubuntu 桌面自带）。60 秒无人响应视为拒绝。
+#[cfg(target_os = "linux")]
+fn linux_dialog(client: &str, peer: &str, code: &str) -> bool {
+    let text = format!(
+        "「{client}」（{peer}）请求远程控制这台电脑。\n\n配对码：{code}\n请确认与控制端屏幕上显示的配对码一致。\n\n允许后，该设备以后可以直接连接，无需再次确认。"
+    );
+    std::process::Command::new("zenity")
+        .args(["--question", "--title=SuperControl 配对请求", "--ok-label=允许", "--cancel-label=拒绝", "--no-markup", "--timeout=60", "--icon=dialog-warning"])
+        .arg(format!("--text={text}"))
+        .status()
+        .map(|s| s.success())
+        .unwrap_or_else(|e| {
+            eprintln!("无法弹出配对确认框（需要 zenity）: {e}");
+            false
+        })
+}
+
 /// 询问本机用户是否安装虚拟声卡（控制端想把麦克风传过来）。60 秒无人响应视为“以后再说”。
 pub fn approve_cable_install(client: &str) -> bool {
     let text = format!(
@@ -217,7 +261,13 @@ pub fn approve_cable_install(client: &str) -> bool {
     {
         crate::win::dialog::ask("SuperControl：安装虚拟声卡", &text, 60_000)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // Linux 上还不能一键安装虚拟声卡
+        let _ = text;
+        false
+    }
+    #[cfg(target_os = "macos")]
     {
         let esc = text.replace('\\', "\\\\").replace('"', "\\\"");
         let script = format!(

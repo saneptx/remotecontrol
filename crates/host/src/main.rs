@@ -10,7 +10,9 @@ mod trust;
 mod testsrc;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(windows, target_os = "linux"))]
 mod nvenc_sys;
 #[cfg(windows)]
 mod win;
@@ -516,11 +518,12 @@ fn session(mut tcp: TcpStream, args: &Args, store: &trust::Store, active: &Activ
             let _ = std::fs::remove_file(&marker);
         });
     }
+    // 会话结束时（本函数返回）恢复扬声器、停止播放麦克风。
+    // 先静音再采集：Linux 的“静音”是把声音转到虚拟设备，采集要从那里录
+    let _mute = if mute_host { mute::MuteGuard::engage() } else { None };
     if let Some(a) = audio_udp {
         audio::spawn(a, alive.clone());
     }
-    // 会话结束时（本函数返回）恢复扬声器、停止播放麦克风
-    let _mute = if mute_host { mute::MuteGuard::engage() } else { None };
     let want_cable = mic && mic_sock.is_none();
     let _mic = mic_sock.and_then(|(s, dev)| match rc_audio::player::start(s, alive.clone(), Some(dev)) {
         Ok(stream) => Some(stream),
@@ -669,7 +672,7 @@ fn data_waiters() -> &'static Mutex<HashMap<[u8; 16], mpsc::Sender<TcpStream>>> 
 
 /// 局域网发现应答：收到控制端的广播探测，就单播回复本机信息。
 fn spawn_discovery(store: Arc<trust::Store>, port: u16) {
-    let os = if cfg!(windows) { "windows" } else { "macos" };
+    let os = if cfg!(windows) { "windows" } else if cfg!(target_os = "linux") { "linux" } else { "macos" };
     std::thread::spawn(move || {
         let bind = || -> std::io::Result<UdpSocket> {
             let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)?;
@@ -742,7 +745,7 @@ fn open_platform(args: &Args, codecs: &[proto::Codec]) -> Result<(Box<dyn VideoS
 
 /// 测试图像源（ffmpeg testsrc2 + 440 Hz 测试音），用于没有真实屏幕权限时联调：RC_TEST_SOURCE=1。
 pub fn test_source() -> bool {
-    !cfg!(any(windows, target_os = "macos")) || std::env::var("RC_TEST_SOURCE").is_ok_and(|v| v == "1")
+    !cfg!(any(windows, target_os = "macos", target_os = "linux")) || std::env::var("RC_TEST_SOURCE").is_ok_and(|v| v == "1")
 }
 
 #[cfg(not(windows))]
@@ -751,6 +754,12 @@ fn open_platform(args: &Args, codecs: &[proto::Codec]) -> Result<(Box<dyn VideoS
     if !test_source() {
         let src = mac::MacSource::new(args, codecs)?;
         let input = mac::input::Injector::new(src.area());
+        return Ok((Box::new(src), Box::new(input)));
+    }
+    #[cfg(target_os = "linux")]
+    if !test_source() {
+        let src = linux::LinuxSource::new(args, codecs)?;
+        let input = linux::input::Injector::new(src.area()).context("无法注入键鼠（X 服务器不支持 XTEST？）")?;
         return Ok((Box::new(src), Box::new(input)));
     }
     if !codecs.contains(&proto::Codec::Hevc) {
