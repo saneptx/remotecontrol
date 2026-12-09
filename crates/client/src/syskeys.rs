@@ -138,6 +138,21 @@ mod imp {
     }
 }
 
+/// Linux：暂不拦截系统快捷键（占位）。
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::*;
+
+    pub struct SysKeys;
+
+    impl SysKeys {
+        pub fn new(_on_key: OnKey, _window: isize) -> Self {
+            Self
+        }
+        pub fn set_active(&mut self, _on: bool) {}
+    }
+}
+
 pub use imp::SysKeys;
 
 #[cfg(target_os = "macos")]

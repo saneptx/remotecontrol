@@ -1,6 +1,6 @@
 //! 控制端配置：本机设备标识、已配对的被控端（含配对密钥）与界面设置。
 //! 保存在 `~/Library/Application Support/RemoteControl/client.json`（macOS）或
-//! `%APPDATA%\RemoteControl\client.json`（Windows），仅当前用户可读。
+//! `%APPDATA%\RemoteControl\client.json`（Windows）或 `~/.config/RemoteControl/client.json`（Linux），仅当前用户可读。
 
 use anyhow::{Context, Result};
 use rc_protocol::{self as proto, pair::Key, DeviceId};
@@ -72,10 +72,18 @@ pub fn config_dir() -> PathBuf {
     {
         std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("RemoteControl")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         home.join("Library/Application Support/RemoteControl")
+    }
+    // 与被控端同一目录（被控端的 host.json 也在这里）
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(".config"))
+            .join("RemoteControl")
     }
 }
 
@@ -124,7 +132,17 @@ pub fn device_id() -> Result<DeviceId> {
 pub fn device_name() -> String {
     #[cfg(windows)]
     return std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return std::process::Command::new("hostnamectl")
+        .arg("--pretty")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Linux".into());
+    #[cfg(target_os = "macos")]
     std::process::Command::new("scutil")
         .args(["--get", "ComputerName"])
         .output()

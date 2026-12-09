@@ -1,19 +1,12 @@
-//! 控制端（macOS / Windows）：图形界面、远程画面窗口、剪贴板与文件、声音。
+//! 控制端（macOS / Windows / Linux）：图形界面、远程画面窗口、剪贴板与文件、声音。
 
 // Windows：作为窗口程序运行，双击打开时不带黑色的控制台窗口。命令行用法见 main 里的 attach_console。
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(not(any(target_os = "macos", windows)))]
-fn main() {
-    eprintln!("控制端只支持 macOS 和 Windows。");
-    std::process::exit(1);
-}
-
-#[cfg(any(target_os = "macos", windows))]
 #[cfg(target_os = "macos")]
 mod awdl;
-/// Windows 上没有 AWDL
-#[cfg(windows)]
+/// Windows / Linux 上没有 AWDL
+#[cfg(not(target_os = "macos"))]
 mod awdl {
     pub fn enabled() -> bool {
         false
@@ -31,19 +24,12 @@ mod awdl {
         false
     }
 }
-#[cfg(any(target_os = "macos", windows))]
 mod config;
-#[cfg(any(target_os = "macos", windows))]
 mod ui_kit;
-#[cfg(any(target_os = "macos", windows))]
 mod autostart;
-#[cfg(any(target_os = "macos", windows))]
 mod tray;
-#[cfg(any(target_os = "macos", windows))]
 mod datalink;
-#[cfg(any(target_os = "macos", windows))]
 mod shortcuts;
-#[cfg(any(target_os = "macos", windows))]
 mod syskeys;
 #[cfg(target_os = "macos")]
 #[path = "display_mac.rs"]
@@ -51,20 +37,18 @@ mod display;
 #[cfg(windows)]
 #[path = "display_win.rs"]
 mod display;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "linux")]
+#[path = "display_linux.rs"]
+mod display;
 mod gui;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod hostagent;
-#[cfg(any(target_os = "macos", windows))]
 mod keymap;
-#[cfg(any(target_os = "macos", windows))]
 mod localclip;
-#[cfg(any(target_os = "macos", windows))]
 mod net;
 #[cfg(windows)]
 mod winhost;
 
-#[cfg(any(target_os = "macos", windows))]
 #[derive(clap::Parser, Debug)]
 #[command(about = "局域网远程控制 - 控制端（不带参数运行时打开图形界面）")]
 struct Cli {
@@ -75,7 +59,6 @@ struct Cli {
     background: bool,
 }
 
-#[cfg(any(target_os = "macos", windows))]
 #[derive(clap::Subcommand, Debug)]
 enum Cmd {
     /// 连接被控端并显示远程画面
@@ -88,7 +71,6 @@ enum Cmd {
     Forget { query: String },
 }
 
-#[cfg(any(target_os = "macos", windows))]
 fn main() -> anyhow::Result<()> {
     use clap::Parser;
     #[cfg(windows)]
@@ -129,7 +111,6 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
 mod app {
     use crate::shortcuts::{self as sc, Os};
     use crate::{display::VideoSink, keymap, net};
@@ -145,6 +126,7 @@ mod app {
     use winit::keyboard::{KeyCode, PhysicalKey};
     #[cfg(target_os = "macos")]
     use winit::platform::macos::EventLoopBuilderExtMacOS;
+    #[cfg(not(target_os = "linux"))]
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use winit::window::{Window, WindowId};
 
@@ -380,6 +362,9 @@ mod app {
             let attrs = Window::default_attributes().with_title(format!("远程控制 - {}", self.host_name)).with_inner_size(size);
             let window = Arc::new(event_loop.create_window(attrs)?);
 
+            #[cfg(target_os = "linux")]
+            let sink = VideoSink::attach(window.clone(), conn.codec);
+            #[cfg(not(target_os = "linux"))]
             let sink = match window.window_handle()?.as_raw() {
                 #[cfg(target_os = "macos")]
                 RawWindowHandle::AppKit(h) => unsafe { VideoSink::attach(h.ns_view.as_ptr(), conn.codec)? },

@@ -600,12 +600,12 @@ fn spawn_host_keeper(host: Arc<Mutex<HostRunner>>, want: Arc<AtomicBool>) {
 struct HostRunner {
     error: Option<String>,
     next_try: Instant,
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     child: Option<Child>,
     /// 系统权限（录屏, 辅助功能），每 2 秒刷新
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     perms: (bool, bool),
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     perms_checked: Instant,
     #[cfg(windows)]
     state: Option<u32>,
@@ -615,18 +615,18 @@ struct HostRunner {
 
 impl HostRunner {
     fn new() -> Self {
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         crate::hostagent::remove_legacy_agent();
         #[cfg(windows)]
         crate::winhost::hold_ui_mutex();
         Self {
             error: None,
             next_try: Instant::now(),
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             child: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             perms: crate::hostagent::permissions(),
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             perms_checked: Instant::now(),
             #[cfg(windows)]
             state: crate::winhost::service_state(),
@@ -641,7 +641,7 @@ impl HostRunner {
     }
 
     /// 让被控端的运行状态跟开关一致。
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn tick(&mut self, want: bool) {
         // 用户刚授予了权限：重启被控端让它生效，不用重新打开本程序
         if self.perms_checked.elapsed() > Duration::from_secs(2) {
@@ -675,17 +675,17 @@ impl HostRunner {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn running(&self) -> bool {
         self.child.is_some()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn installed(&self) -> bool {
         true
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn stop(&mut self) {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
@@ -728,18 +728,6 @@ impl HostRunner {
         }
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
-    fn tick(&mut self, _want: bool) {}
-    #[cfg(not(any(windows, target_os = "macos")))]
-    fn running(&self) -> bool {
-        false
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    fn installed(&self) -> bool {
-        false
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    fn stop(&mut self) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -1010,7 +998,8 @@ impl Gui {
         let mut forget = None;
         let mut wake = None;
         for row in cards.chunks(cols) {
-            ui.horizontal(|ui| {
+            // 顶部对齐：卡片高度不一（离线设备多一个“唤醒”按钮）时不会上下错开
+            ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for c in row {
                     ui.allocate_ui_with_layout(

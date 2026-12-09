@@ -4,15 +4,53 @@
 
 use rc_protocol::data::ClipData;
 use std::path::PathBuf;
+#[cfg(any(target_os = "macos", windows))]
 use std::sync::{Arc, Mutex};
 
 /// 本机最近一次复制的文件（之后又复制了别的内容、或写入了远端内容则清空）。
+#[cfg(any(target_os = "macos", windows))]
 type PendingFiles = Arc<Mutex<Option<Vec<PathBuf>>>>;
 
 #[cfg(target_os = "macos")]
 pub use mac::LocalClipboard;
 #[cfg(windows)]
 pub use win::LocalClipboard;
+#[cfg(target_os = "linux")]
+pub use linux::LocalClipboard;
+
+/// Linux：剪贴板同步尚未实现（占位，不同步）。
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+
+    pub struct LocalClipboard;
+
+    impl LocalClipboard {
+        pub fn spawn(_on_change: Box<dyn Fn(ClipData) + Send>) -> Self {
+            Self
+        }
+        pub fn set(&self, _d: &ClipData) {}
+        pub fn set_files(&self, _paths: &[PathBuf]) {}
+        pub fn take_files(&self) -> Option<Vec<PathBuf>> {
+            None
+        }
+        pub fn pending_files(&self) -> Option<Vec<PathBuf>> {
+            None
+        }
+    }
+
+    /// `xdg-user-dir DOWNLOAD`（中文系统里是“下载”），读不到就用 ~/Downloads。
+    pub fn downloads() -> PathBuf {
+        std::process::Command::new("xdg-user-dir")
+            .arg("DOWNLOAD")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads"))
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -151,4 +189,6 @@ pub fn downloads() -> PathBuf {
     return mac::downloads();
     #[cfg(windows)]
     return win::downloads();
+    #[cfg(target_os = "linux")]
+    return linux::downloads();
 }

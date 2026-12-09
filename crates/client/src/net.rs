@@ -441,6 +441,9 @@ fn set_latency_critical_qos() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn set_latency_critical_qos() {}
+
 #[cfg(target_os = "macos")]
 fn set_latency_critical_qos() {
     const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;

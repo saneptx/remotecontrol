@@ -2,8 +2,9 @@
 //!
 //! - macOS：`~/Library/LaunchAgents/com.supercontrol.launcher.plist`（登录时用 `open` 打开应用）
 //! - Windows：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `SuperControl` 值
+//! - Linux：`~/.config/autostart/supercontrol.desktop`（XDG 自动启动，GNOME 等桌面都认）
 //!
-//! 两者都只影响当前用户，不需要管理员权限。
+//! 都只影响当前用户，不需要管理员权限。
 
 use anyhow::Result;
 
@@ -100,6 +101,40 @@ mod imp {
         if !out.status.success() {
             bail!("修改开机启动项失败：{}", String::from_utf8_lossy(&out.stderr).trim());
         }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::*;
+    use anyhow::Context;
+    use std::path::PathBuf;
+
+    fn file() -> PathBuf {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"))
+            .join("autostart/supercontrol.desktop")
+    }
+
+    pub fn enabled() -> bool {
+        file().exists()
+    }
+
+    pub fn set(on: bool) -> Result<()> {
+        let path = file();
+        if !on {
+            let _ = std::fs::remove_file(&path);
+            return Ok(());
+        }
+        let exe = std::env::current_exe()?;
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName=SuperControl\nComment=局域网远程控制\nExec=\"{}\" {BACKGROUND_ARG}\nIcon=supercontrol\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exe.display()
+        );
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(&path, text).with_context(|| format!("写入 {}", path.display()))?;
         Ok(())
     }
 }
