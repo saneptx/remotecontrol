@@ -186,31 +186,66 @@ mod app {
         Paste,
         /// 被系统快捷键拦截（Windows 键盘钩子）拦下的按键
         HookKey(KeyCode, bool),
-        /// macOS：本机 Caps Lock 切换了（winit 在 macOS 上不报 Caps Lock 按键，见 watch_caps_lock）
+        /// macOS：本机按了 Caps Lock（winit 在 macOS 上不报这个键，见 watch_caps_lock）。
+        /// `ime`：短按切换了输入法（“用大写锁定键切换 ABC”），而不是锁定大写
         #[cfg(target_os = "macos")]
-        CapsLock,
+        CapsLock { ime: bool },
     }
 
-    /// macOS：每 30 ms 读一次系统的 Caps Lock 状态，变了就通知事件循环。
+    /// macOS：每 20 ms 读一次系统的 Caps Lock 状态，判断本机按了什么，通知事件循环。
+    ///
+    /// 开启了“用大写锁定键切换 ABC 输入法”时，短按 Caps Lock 会让大写状态先亮一下、松手后熄灭并切换输入法；
+    /// 长按才真正锁定大写。所以：亮起后很快又熄灭 = 切换输入法；亮起并保持 = 锁定大写（稍等一下才发，以便区分）；
+    /// 锁定后再熄灭 = 解除大写。没开启这个选项时每次短按都会保持亮起，同样按锁定 / 解除处理。
     #[cfg(target_os = "macos")]
     fn watch_caps_lock(proxy: winit::event_loop::EventLoopProxy<UserEvent>, shared: Arc<net::Shared>) {
         #[link(name = "CoreGraphics", kind = "framework")]
         extern "C" {
             fn CGEventSourceFlagsState(state: i32) -> u64;
         }
+        use std::time::{Duration, Instant};
         const HID_SYSTEM_STATE: i32 = 1;
         const ALPHA_SHIFT: u64 = 0x10000;
+        /// 亮起超过这么久仍未熄灭就算锁定大写（macOS 自己的判断大约在 0.3 秒左右）
+        const HOLD: Duration = Duration::from_millis(500);
         std::thread::spawn(move || {
             let read = || unsafe { CGEventSourceFlagsState(HID_SYSTEM_STATE) } & ALPHA_SHIFT != 0;
+            let log = std::env::var_os("RC_KEYLOG").is_some();
             let mut last = read();
+            // 亮起但还没判定的时刻
+            let mut pending: Option<Instant> = None;
+            let send = |ime: bool| {
+                if log {
+                    eprintln!("CAPS -> {}", if ime { "切换输入法" } else { "Caps Lock" });
+                }
+                proxy.send_event(UserEvent::CapsLock { ime }).is_ok()
+            };
             while shared.alive.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(30));
+                std::thread::sleep(Duration::from_millis(20));
                 let now = read();
-                if now != last {
-                    last = now;
-                    if proxy.send_event(UserEvent::CapsLock).is_err() {
-                        break;
+                if log && now != last {
+                    eprintln!("CAPS {now}");
+                }
+                let ok = match (last, now) {
+                    (false, true) => {
+                        pending = Some(Instant::now());
+                        true
                     }
+                    (true, false) => match pending.take() {
+                        Some(_) => send(true),
+                        None => send(false),
+                    },
+                    _ => match pending {
+                        Some(t) if now && t.elapsed() >= HOLD => {
+                            pending = None;
+                            send(false)
+                        }
+                        _ => true,
+                    },
+                };
+                last = now;
+                if !ok {
+                    break;
                 }
             }
         });
@@ -877,9 +912,13 @@ mod app {
                 }
                 // 本机 Caps Lock 切换：远程窗口在前台时让对方也切换一次（发完整的按下 + 松开）
                 #[cfg(target_os = "macos")]
-                UserEvent::CapsLock => {
+                UserEvent::CapsLock { ime } => {
                     if self.window.as_ref().is_some_and(|w| w.has_focus()) {
-                        if let Some(s) = keymap::to_scancode(KeyCode::CapsLock, false) {
+                        if ime {
+                            if let Some((mods, key)) = sc::chord(self.remote_os, sc::Intent::InputSource) {
+                                self.send_chord(&mods, key);
+                            }
+                        } else if let Some(s) = keymap::to_scancode(KeyCode::CapsLock, false) {
                             self.send(InputEvent::Key { scancode: s.0, extended: s.1, down: true });
                             self.send(InputEvent::Key { scancode: s.0, extended: s.1, down: false });
                         }

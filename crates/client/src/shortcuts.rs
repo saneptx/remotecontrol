@@ -50,6 +50,8 @@ pub enum Intent {
     Overview,
     ShowDesktop,
     Search,
+    /// 切换输入法（Mac：⌃空格；Windows：Win+空格；GNOME：Super+空格）
+    InputSource,
 }
 
 /// 本机当前按住的修饰键。`meta`：Mac 的 Command / Windows 的 Win 键。
@@ -89,6 +91,7 @@ pub fn detect(local: Os, key: KeyCode, m: Mods) -> Option<Intent> {
             ArrowUp if m.ctrl && !m.meta && !m.alt && !m.shift => Some(Intent::Overview),
             Space if m.meta && !m.ctrl && !m.alt && !m.shift => Some(Intent::Search),
             F11 if m == Mods::default() => Some(Intent::ShowDesktop),
+            Space if m.ctrl && !m.meta && !m.alt && !m.shift => Some(Intent::InputSource),
             _ => None,
         },
         Os::Windows => match key {
@@ -97,6 +100,7 @@ pub fn detect(local: Os, key: KeyCode, m: Mods) -> Option<Intent> {
             ArrowRight if m.ctrl && m.meta && !m.alt => Some(Intent::DesktopRight),
             Tab if m.meta && !m.ctrl && !m.alt => Some(Intent::Overview),
             KeyD if m.meta && !m.ctrl && !m.alt && !m.shift => Some(Intent::ShowDesktop),
+            Space if m.meta && !m.ctrl && !m.alt && !m.shift => Some(Intent::InputSource),
             _ => None,
         },
         Os::Linux => match key {
@@ -104,6 +108,7 @@ pub fn detect(local: Os, key: KeyCode, m: Mods) -> Option<Intent> {
             PageUp if m.meta && !m.ctrl && !m.alt => Some(Intent::DesktopLeft),
             PageDown if m.meta && !m.ctrl && !m.alt => Some(Intent::DesktopRight),
             KeyD if m.meta && !m.ctrl && !m.alt && !m.shift => Some(Intent::ShowDesktop),
+            Space if m.meta && !m.ctrl && !m.alt && !m.shift => Some(Intent::InputSource),
             _ => None,
         },
     }
@@ -164,6 +169,8 @@ pub fn chord(remote: Os, intent: Intent) -> Option<(Vec<Scan>, Scan)> {
         (Os::Linux, Intent::DesktopRight) => (vec![WIN], PAGE_DOWN),
         (Os::Linux, Intent::Overview | Intent::Search) => (vec![], WIN),
         (Os::Linux, Intent::ShowDesktop) => (vec![WIN], KEY_D),
+        (Os::Mac, Intent::InputSource) => (vec![CTRL], SPACE),
+        (Os::Windows | Os::Linux, Intent::InputSource) => (vec![WIN], SPACE),
     })
 }
 
@@ -217,5 +224,17 @@ mod tests {
         assert_eq!(switch_modifier(Os::Windows), ALT);
         assert!(is_release_combo(mods(true, true, false, true)));
         assert!(!is_release_combo(mods(true, true, false, false)));
+    }
+
+    #[test]
+    fn input_source() {
+        use KeyCode::*;
+        let ctrl = Mods { ctrl: true, ..Default::default() };
+        let meta = Mods { meta: true, ..Default::default() };
+        assert_eq!(detect(Os::Mac, Space, ctrl), Some(Intent::InputSource));
+        assert_eq!(detect(Os::Linux, Space, meta), Some(Intent::InputSource));
+        assert_eq!(detect(Os::Windows, Space, meta), Some(Intent::InputSource));
+        assert_eq!(chord(Os::Linux, Intent::InputSource), Some((vec![WIN], SPACE)));
+        assert_eq!(chord(Os::Mac, Intent::InputSource), Some((vec![CTRL], SPACE)));
     }
 }
