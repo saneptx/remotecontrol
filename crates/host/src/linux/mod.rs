@@ -2,12 +2,14 @@
 //!
 //! - 采集：XShm 把根窗口里当前显示器的区域读进共享内存；XDamage 告诉我们画面有没有变化，没变就不截。
 //! - 编码：共享内存登记给 CUDA，DMA 拷进显存，交给 NVENC（见 [`nvenc`]）。CPU 不碰像素，5K 画面也拷得动。
-//! - 光标：不画进画面（XShm 读到的本来就没有光标），由 XFixes 读出光标名称，换成标准形状发给控制端。
+//! - 光标：不画进画面（XShm 读到的本来就没有光标），由 XFixes 读出光标名称，换成标准形状发给控制端；
+//!   没有名字的光标按图片和光标主题比对（见 [`cursor_theme`]）。
 //! - 输入：XTest，见 [`input`]。
 //!
 //! Wayland 会话暂不支持（需要经过桌面门户授权）。
 
 pub mod cuda;
+mod cursor_theme;
 pub mod input;
 mod nvenc;
 
@@ -23,7 +25,7 @@ use x11rb::protocol::damage::{self, ConnectionExt as _};
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xfixes::ConnectionExt as _;
-use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+use x11rb::protocol::xproto::{self, ConnectionExt as _, ImageFormat};
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
@@ -213,6 +215,7 @@ pub struct LinuxSource {
     pending_key: bool,
     prof: Profile,
     cursor: (u32, CursorShape),
+    theme_cursors: cursor_theme::ThemeCursors,
 }
 
 impl LinuxSource {
@@ -225,6 +228,13 @@ impl LinuxSource {
         conn.xfixes_query_version(5, 0)?.reply().context("X 服务器不支持 XFIXES")?;
         let damage = conn.generate_id()?;
         conn.damage_create(damage, root, damage::ReportLevel::NON_EMPTY)?;
+
+        let resources = conn
+            .get_property(false, root, xproto::AtomEnum::RESOURCE_MANAGER, xproto::AtomEnum::STRING, 0, 1 << 20)?
+            .reply()
+            .map(|r| String::from_utf8_lossy(&r.value).into_owned())
+            .unwrap_or_default();
+        let theme_cursors = cursor_theme::ThemeCursors::new(&resources);
 
         let monitors = monitors(&conn, root)?;
         let m = monitors[0].clone();
@@ -252,6 +262,7 @@ impl LinuxSource {
             pending_key: true,
             prof: Profile::new(),
             cursor: (u32::MAX, CursorShape::Arrow),
+            theme_cursors,
         })
     }
 
@@ -304,7 +315,7 @@ fn shape_from_name(name: &str) -> CursorShape {
         "ew-resize" | "e-resize" | "w-resize" | "col-resize" | "sb_h_double_arrow" | "h_double_arrow" | "left_side" | "right_side" => ResizeEW,
         "nwse-resize" | "nw-resize" | "se-resize" | "top_left_corner" | "bottom_right_corner" | "bd_double_arrow" | "size_fdiag" => ResizeNWSE,
         "nesw-resize" | "ne-resize" | "sw-resize" | "top_right_corner" | "bottom_left_corner" | "fd_double_arrow" | "size_bdiag" => ResizeNESW,
-        "move" | "all-scroll" | "fleur" | "grabbing" | "grab" | "size_all" => Move,
+        "move" | "dnd-move" | "all-scroll" | "fleur" | "grabbing" | "grab" | "size_all" => Move,
         "not-allowed" | "no-drop" | "crossed_circle" | "forbidden" => NotAllowed,
         "help" | "question_arrow" | "whats_this" | "left_ptr_help" => Help,
         _ => Arrow,
@@ -362,10 +373,15 @@ impl VideoSource for LinuxSource {
         if reply.cursor_serial != self.cursor.0 {
             let name = String::from_utf8_lossy(&reply.name).into_owned();
             // 没有名字的光标多是程序自己画的；完全透明的就是隐藏了光标
-            let shape = if name.is_empty() && reply.cursor_image.iter().all(|p| p >> 24 == 0) {
+            let shape = if !name.is_empty() {
+                shape_from_name(&name)
+            } else if reply.cursor_image.iter().all(|p| p >> 24 == 0) {
                 CursorShape::Hidden
             } else {
-                shape_from_name(&name)
+                let (w, h) = (reply.width as u32, reply.height as u32);
+                self.theme_cursors
+                    .lookup(w, h, reply.xhot as u32, reply.yhot as u32, &reply.cursor_image)
+                    .unwrap_or(CursorShape::Arrow)
             };
             self.cursor = (reply.cursor_serial, shape);
         }
