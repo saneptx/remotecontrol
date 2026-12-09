@@ -738,8 +738,8 @@ mod app {
             }
             self.send(InputEvent::Key { scancode, extended, down: pressed });
 
-            // 单按 Win 后松开：对方是 Mac 时打开聚焦搜索（对方是 Windows 时上面已原样发过去，开始菜单会自己弹出）
-            if !pressed && matches!(code, SuperLeft | SuperRight) && std::mem::take(&mut self.win_tap) && Os::LOCAL == Os::Windows && self.remote_os == Os::Mac {
+            // 单按 Win / Super 后松开：对方是 Mac 时打开聚焦搜索（对方是 Windows 时上面已原样发过去，开始菜单会自己弹出）
+            if !pressed && matches!(code, SuperLeft | SuperRight) && std::mem::take(&mut self.win_tap) && Os::LOCAL != Os::Mac && self.remote_os == Os::Mac {
                 if let Some((mods, key)) = sc::chord(self.remote_os, sc::Intent::Search) {
                     self.send_chord(&mods, key);
                 }

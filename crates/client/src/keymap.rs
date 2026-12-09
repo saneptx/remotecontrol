@@ -36,7 +36,7 @@ pub fn to_scancode(key: KeyCode, cmd_as_ctrl: bool) -> Option<(u16, bool)> {
         BracketLeft => plain(0x1a),
         BracketRight => plain(0x1b),
         Enter => plain(0x1c),
-        ControlLeft if cmd_as_ctrl && cfg!(windows) => ext(0x5b),
+        ControlLeft if cmd_as_ctrl && !cfg!(target_os = "macos") => ext(0x5b),
         ControlLeft => plain(0x1d),
         KeyA => plain(0x1e),
         KeyS => plain(0x1f),
@@ -101,7 +101,7 @@ pub fn to_scancode(key: KeyCode, cmd_as_ctrl: bool) -> Option<(u16, bool)> {
         F15 => plain(0x66),
 
         NumpadEnter => ext(0x1c),
-        ControlRight if cmd_as_ctrl && cfg!(windows) => ext(0x5c),
+        ControlRight if cmd_as_ctrl && !cfg!(target_os = "macos") => ext(0x5c),
         ControlRight => ext(0x1d),
         NumpadDivide => ext(0x35),
         PrintScreen => ext(0x37),
