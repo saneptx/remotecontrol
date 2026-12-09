@@ -137,6 +137,22 @@ impl InputSink for Injector {
                     self.mouse(0, 0, dx as i32 as u32, MOUSEEVENTF_HWHEEL);
                 }
             }
+            InputEvent::LockState { caps, num } => {
+                // 低位为 1 表示该锁定键处于打开状态
+                // 用虚拟键码按：Num Lock 的扫描码与 Pause 共用 0x45，按扫描码发容易被当成 Pause
+                let on = |vk: VIRTUAL_KEY| unsafe { GetKeyState(vk.0 as i32) } & 1 != 0;
+                for (want, vk) in [(caps, VK_CAPITAL), (num, VK_NUMLOCK)] {
+                    if want.is_some_and(|w| w != on(vk)) {
+                        let ki = |up: bool| INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: 0 },
+                            },
+                        };
+                        send(&[ki(false), ki(true)]);
+                    }
+                }
+            }
             InputEvent::Key { scancode, extended, down } => {
                 if down {
                     self.keys_down.insert((scancode, extended));

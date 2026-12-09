@@ -39,12 +39,64 @@ extern "C" {
     fn CGEventSetFlags(ev: Ev, flags: u64);
     fn CGEventSetIntegerValueField(ev: Ev, field: u32, value: i64);
     fn CGEventPost(tap: u32, ev: Ev);
+    fn CGEventSourceFlagsState(state: i32) -> u64;
     pub(crate) fn CGDisplayBounds(id: u32) -> CGRect;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFRelease(cf: *const c_void);
+}
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOServiceMatching(name: *const std::ffi::c_char) -> *mut c_void;
+    fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
+    fn IOServiceOpen(service: u32, task: u32, ty: u32, connect: *mut u32) -> i32;
+    fn IOServiceClose(connect: u32) -> i32;
+    fn IOObjectRelease(obj: u32) -> i32;
+    fn IOHIDSetModifierLockState(connect: u32, selector: i32, state: bool) -> i32;
+    fn IOHIDGetModifierLockState(connect: u32, selector: i32, state: *mut bool) -> i32;
+}
+
+extern "C" {
+    static mach_task_self_: u32;
+}
+
+/// 打开 IOHIDSystem 做一件事（读 / 设置锁定键状态）。
+fn with_hid_system<T>(f: impl FnOnce(u32) -> T) -> Option<T> {
+    const HID_PARAM_CONNECT: u32 = 1;
+    unsafe {
+        let service = IOServiceGetMatchingService(0, IOServiceMatching(c"IOHIDSystem".as_ptr()));
+        if service == 0 {
+            return None;
+        }
+        let mut connect = 0;
+        let out = (IOServiceOpen(service, mach_task_self_, HID_PARAM_CONNECT, &mut connect) == 0).then(|| {
+            let v = f(connect);
+            IOServiceClose(connect);
+            v
+        });
+        IOObjectRelease(service);
+        out
+    }
+}
+
+const CAPS_LOCK_STATE: i32 = 1;
+
+/// 系统的 Caps Lock 状态（键盘指示灯）。
+fn system_caps_lock() -> bool {
+    with_hid_system(|c| {
+        let mut on = false;
+        unsafe { IOHIDGetModifierLockState(c, CAPS_LOCK_STATE, &mut on) };
+        on
+    })
+    .unwrap_or_else(|| unsafe { CGEventSourceFlagsState(HID_SYSTEM_STATE) & FLAG_CAPS_LOCK != 0 })
+}
+
+/// 设置系统的 Caps Lock 状态（与按一下实体键效果相同，指示灯也会变）。
+fn set_system_caps_lock(on: bool) {
+    with_hid_system(|c| unsafe { IOHIDSetModifierLockState(c, CAPS_LOCK_STATE, on) });
 }
 
 const HID_SYSTEM_STATE: i32 = 1;
@@ -55,6 +107,7 @@ const FIELD_CLICK_STATE: u32 = 1;
 const FIELD_BUTTON_NUMBER: u32 = 3;
 const SCROLL_PIXEL: u32 = 0;
 
+const FLAG_CAPS_LOCK: u64 = 0x10000;
 const FLAG_SHIFT: u64 = 0x20000;
 const FLAG_CONTROL: u64 = 0x40000;
 const FLAG_OPTION: u64 = 0x80000;
@@ -102,6 +155,11 @@ fn to_keycode(scancode: u16, extended: bool) -> Option<u16> {
     })
 }
 
+/// macOS 虚拟键码是不是字母键（A–Z）。
+fn is_letter(keycode: u16) -> bool {
+    matches!(keycode, 0x00..=0x09 | 0x0B..=0x11 | 0x1F | 0x20 | 0x22 | 0x23 | 0x25 | 0x26 | 0x28 | 0x2D | 0x2E)
+}
+
 fn modifier_flag(keycode: u16) -> Option<u64> {
     match keycode {
         0x37 | 0x36 => Some(FLAG_COMMAND),
@@ -120,6 +178,8 @@ pub struct Injector {
     buttons: HashSet<u8>,
     keys: HashSet<u16>,
     flags: u64,
+    /// 最近一次对齐后的 Caps Lock 状态
+    caps: bool,
     /// 连击判断：上次按下的时间、位置、按钮、连击数
     last_click: Option<(Instant, CGPoint, u8, i64)>,
     wheel_acc: (f64, f64),
@@ -130,7 +190,7 @@ unsafe impl Send for Injector {}
 impl Injector {
     pub fn new(area: Area) -> Self {
         let source = unsafe { CGEventSourceCreate(HID_SYSTEM_STATE) };
-        Self { area, source, pos: CGPoint::default(), buttons: HashSet::new(), keys: HashSet::new(), flags: 0, last_click: None, wheel_acc: (0.0, 0.0) }
+        Self { area, source, pos: CGPoint::default(), buttons: HashSet::new(), keys: HashSet::new(), flags: 0, caps: system_caps_lock(), last_click: None, wheel_acc: (0.0, 0.0) }
     }
 
     fn post(&self, ev: Ev) {
@@ -206,7 +266,14 @@ impl Injector {
                 self.flags = if down { self.flags | f } else { self.flags & !f };
                 CGEventSetType(ev, FLAGS_CHANGED);
             }
-            CGEventSetFlags(ev, self.flags);
+            // 应用按事件上的标志判断大小写，所以 Caps Lock 状态也要带上（字母键前总会先收到 LockState，见下）
+            let mut caps = if self.caps { FLAG_CAPS_LOCK } else { 0 };
+            // 中文输入法（拼音等）不理会合成事件上的 Caps Lock 标志，字母照样小写：大写锁定时给字母再带上 Shift
+            // （macOS 上大写锁定时按 Shift 也是大写，效果相同）。按着 ⌘ / Control / Option 时不加，免得改变快捷键
+            if self.caps && is_letter(keycode) && self.flags & (FLAG_COMMAND | FLAG_CONTROL | FLAG_OPTION) == 0 {
+                caps |= FLAG_SHIFT;
+            }
+            CGEventSetFlags(ev, self.flags | caps);
             self.post(ev);
         }
     }
@@ -252,6 +319,14 @@ impl InputSink for Injector {
                     self.key(k, down);
                 }
             }
+            // Mac 没有 Num Lock
+            InputEvent::LockState { caps: Some(want), .. } => {
+                if want != system_caps_lock() {
+                    set_system_caps_lock(want);
+                }
+                self.caps = want;
+            }
+            InputEvent::LockState { .. } => {}
         }
     }
 }
@@ -273,7 +348,19 @@ impl Drop for Injector {
 
 #[cfg(test)]
 mod tests {
-    use super::to_keycode;
+    use super::{is_letter, to_keycode};
+
+    #[test]
+    fn letters() {
+        // Set-1 的 26 个字母键映射到 Mac 后都应是字母，其它键都不是
+        let set1_letters: Vec<u16> = (0x10..=0x19).chain(0x1e..=0x26).chain(0x2c..=0x32).collect();
+        assert_eq!(set1_letters.len(), 26);
+        for sc in 0x01..=0x58u16 {
+            if let Some(k) = to_keycode(sc, false) {
+                assert_eq!(is_letter(k), set1_letters.contains(&sc), "scancode {sc:#x} → keycode {k:#x}");
+            }
+        }
+    }
 
     #[test]
     fn keymap() {

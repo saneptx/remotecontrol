@@ -3,6 +3,25 @@
 #[cfg(target_os = "linux")]
 pub mod clipboard;
 
+/// 本机锁定键状态 (Caps Lock, Num Lock)：X11 指针查询返回的修饰键掩码里 Lock / Mod2 位。连不上 X 时为 None。
+#[cfg(target_os = "linux")]
+pub fn lock_state() -> Option<(bool, bool)> {
+    use std::sync::Mutex;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
+    use x11rb::rust_connection::RustConnection;
+    static CONN: Mutex<Option<(RustConnection, u32)>> = Mutex::new(None);
+    let mut guard = CONN.lock().ok()?;
+    if guard.is_none() {
+        let (conn, screen) = RustConnection::connect(None).ok()?;
+        let root = conn.setup().roots[screen].root;
+        *guard = Some((conn, root));
+    }
+    let (conn, root) = guard.as_ref()?;
+    let mask = conn.query_pointer(*root).ok()?.reply().ok()?.mask;
+    Some((mask.contains(KeyButMask::LOCK), mask.contains(KeyButMask::MOD2)))
+}
+
 /// 文件路径 ↔ `file://` URI（`text/uri-list`）。不依赖 X11，在 macOS 上也能跑测试。
 #[cfg(unix)]
 pub mod uri {

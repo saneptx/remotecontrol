@@ -251,6 +251,33 @@ mod app {
         });
     }
 
+    /// 本机锁定键状态 (Caps Lock, Num Lock)，读不到的为 None。
+    fn local_locks() -> (Option<bool>, Option<bool>) {
+        #[cfg(target_os = "macos")]
+        {
+            #[link(name = "CoreGraphics", kind = "framework")]
+            extern "C" {
+                fn CGEventSourceFlagsState(state: i32) -> u64;
+            }
+            let caps = unsafe { CGEventSourceFlagsState(1) } & 0x10000 != 0;
+            // Mac 键盘没有 Num Lock，小键盘总是输入数字
+            (Some(caps), Some(true))
+        }
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK};
+            let on = |vk: u16| unsafe { GetKeyState(vk as i32) } & 1 != 0;
+            (Some(on(VK_CAPITAL.0)), Some(on(VK_NUMLOCK.0)))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match rc_linux::lock_state() {
+                Some((caps, num)) => (Some(caps), Some(num)),
+                None => (None, None),
+            }
+        }
+    }
+
     /// 测试命令里的键名。
     fn test_key(name: &str) -> Option<KeyCode> {
         use KeyCode::*;
@@ -266,6 +293,7 @@ mod app {
             "Space" => Space,
             "F11" => F11,
             "KeyD" => KeyD,
+            "Numpad7" => Numpad7,
             _ => return None,
         })
     }
@@ -809,6 +837,16 @@ mod app {
                 self.keys_down.insert((scancode, extended));
             } else if !self.keys_down.remove(&(scancode, extended)) {
                 return; // 没发过按下（例如焦点切换时已统一松开），不补发抬起
+            }
+            // 字母键 / 小键盘键按下前附带本机的锁定键状态，被控端据此对齐（两边大小写不会错位）
+            if pressed {
+                let (caps, num) = local_locks();
+                if std::env::var_os("RC_KEYLOG").is_some() {
+                    eprintln!("LOCKS caps={caps:?} num={num:?} scancode={scancode:#x}");
+                }
+                if let Some(ev) = InputEvent::lock_state_for(scancode, extended, caps, num) {
+                    self.send(ev);
+                }
             }
             self.send(InputEvent::Key { scancode, extended, down: pressed });
 

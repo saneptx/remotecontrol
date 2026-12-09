@@ -18,7 +18,7 @@ pub mod video;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 pub const DEFAULT_PORT: u16 = 47800;
 /// 局域网发现使用的 UDP 端口。
 pub const DISCOVERY_PORT: u16 = 47801;
@@ -200,6 +200,26 @@ pub enum InputEvent {
     Wheel { dx: i16, dy: i16 },
     /// PC Set-1 扫描码；`extended` 表示 E0 前缀。
     Key { scancode: u16, extended: bool, down: bool },
+    /// 控制端此刻的锁定键状态，紧接在字母键（Caps Lock）/ 小键盘数字键（Num Lock）按下之前发送；
+    /// 被控端与之不一致就先切换一次对齐（做法同 RustDesk），这样两边的大小写永远不会错位。None 表示不关心。
+    LockState { caps: Option<bool>, num: Option<bool> },
+}
+
+impl InputEvent {
+    /// 按下这个键之前要附带的锁定键状态：字母键带 Caps Lock，小键盘数字 / 小数点键带 Num Lock。
+    /// `caps` / `num` 为控制端本机的状态（读不到时为 None）。
+    pub fn lock_state_for(scancode: u16, extended: bool, caps: Option<bool>, num: Option<bool>) -> Option<InputEvent> {
+        if extended {
+            return None;
+        }
+        let letter = matches!(scancode, 0x10..=0x19 | 0x1e..=0x26 | 0x2c..=0x32);
+        let numpad = matches!(scancode, 0x47..=0x49 | 0x4b..=0x4d | 0x4f..=0x53);
+        match (letter, numpad) {
+            (true, _) if caps.is_some() => Some(InputEvent::LockState { caps, num: None }),
+            (_, true) if num.is_some() => Some(InputEvent::LockState { caps: None, num }),
+            _ => None,
+        }
+    }
 }
 
 pub fn write_msg<T: Serialize>(w: &mut impl Write, msg: &T) -> io::Result<()> {
@@ -267,5 +287,15 @@ mod tests {
         assert_eq!(parse_hex16(&hex(&id)), Some(id));
         assert_eq!(parse_hex16("zz"), None);
         assert_eq!(parse_hex16(&"g".repeat(32)), None);
+    }
+
+    #[test]
+    fn lock_state_only_for_letters_and_numpad() {
+        // A（0x1e）带 Caps；小键盘 7（0x47）带 Num；方向键 ↑（E0 48）、数字 1（0x02）都不带
+        assert_eq!(InputEvent::lock_state_for(0x1e, false, Some(true), Some(false)), Some(InputEvent::LockState { caps: Some(true), num: None }));
+        assert_eq!(InputEvent::lock_state_for(0x47, false, Some(true), Some(true)), Some(InputEvent::LockState { caps: None, num: Some(true) }));
+        assert_eq!(InputEvent::lock_state_for(0x48, true, Some(true), Some(true)), None);
+        assert_eq!(InputEvent::lock_state_for(0x02, false, Some(true), Some(true)), None);
+        assert_eq!(InputEvent::lock_state_for(0x1e, false, None, None), None);
     }
 }

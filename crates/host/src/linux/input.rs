@@ -90,6 +90,21 @@ impl Injector {
         self.fake(if down { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT }, keycode, 0, 0);
     }
 
+    /// 与控制端的锁定键状态对齐：不一致就按一次 Caps Lock / Num Lock。
+    /// 当前状态取自指针查询返回的修饰键掩码（Lock = Caps Lock，Mod2 通常是 Num Lock）。
+    fn sync_locks(&mut self, caps: Option<bool>, num: Option<bool>) {
+        use x11rb::protocol::xproto::{ConnectionExt as _, KeyButMask};
+        let Ok(Ok(reply)) = self.conn.query_pointer(self.root).map(|c| c.reply()) else { return };
+        let mask = reply.mask;
+        // evdev 键码 + 8：Caps Lock 58，Num Lock 69
+        for (want, bit, code) in [(caps, KeyButMask::LOCK, 58 + 8), (num, KeyButMask::MOD2, 69 + 8)] {
+            if want.is_some_and(|w| w != mask.contains(bit)) {
+                self.key(code, true);
+                self.key(code, false);
+            }
+        }
+    }
+
     /// 滚轮：X11 用按钮 4/5（上/下）、6/7（左/右）表示，每 120 单位点一次。
     fn wheel(&mut self, acc: i32, positive: u8, negative: u8) -> i32 {
         let mut acc = acc;
@@ -133,6 +148,7 @@ impl InputSink for Injector {
                     self.key(code + 8, down);
                 }
             }
+            InputEvent::LockState { caps, num } => self.sync_locks(caps, num),
         }
         let _ = self.conn.flush();
     }
