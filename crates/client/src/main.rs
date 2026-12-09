@@ -186,6 +186,34 @@ mod app {
         Paste,
         /// 被系统快捷键拦截（Windows 键盘钩子）拦下的按键
         HookKey(KeyCode, bool),
+        /// macOS：本机 Caps Lock 切换了（winit 在 macOS 上不报 Caps Lock 按键，见 watch_caps_lock）
+        #[cfg(target_os = "macos")]
+        CapsLock,
+    }
+
+    /// macOS：每 30 ms 读一次系统的 Caps Lock 状态，变了就通知事件循环。
+    #[cfg(target_os = "macos")]
+    fn watch_caps_lock(proxy: winit::event_loop::EventLoopProxy<UserEvent>, shared: Arc<net::Shared>) {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGEventSourceFlagsState(state: i32) -> u64;
+        }
+        const HID_SYSTEM_STATE: i32 = 1;
+        const ALPHA_SHIFT: u64 = 0x10000;
+        std::thread::spawn(move || {
+            let read = || unsafe { CGEventSourceFlagsState(HID_SYSTEM_STATE) } & ALPHA_SHIFT != 0;
+            let mut last = read();
+            while shared.alive.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                let now = read();
+                if now != last {
+                    last = now;
+                    if proxy.send_event(UserEvent::CapsLock).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
     }
 
     /// 测试命令里的键名。
@@ -484,6 +512,9 @@ mod app {
                 title_window.set_title(&title);
             });
 
+            #[cfg(target_os = "macos")]
+            watch_caps_lock(self.proxy.clone(), self.shared.clone());
+
             // 系统快捷键拦截：拦下的按键经事件循环交回窗口处理
             if !self.args.local_shortcuts {
                 let proxy = self.proxy.clone();
@@ -497,9 +528,17 @@ mod app {
                 let on_key = Box::new(move |k, down| {
                     let _ = proxy.send_event(UserEvent::HookKey(k, down));
                 });
-                let mut keys = crate::syskeys::SysKeys::new(on_key, hwnd);
-                keys.set_active(window.has_focus());
-                self.syskeys = Some(keys);
+                #[cfg(not(target_os = "linux"))]
+                let keys = Some(crate::syskeys::SysKeys::new(on_key, hwnd));
+                #[cfg(target_os = "linux")]
+                let keys = {
+                    let _ = (on_key, hwnd);
+                    crate::syskeys::SysKeys::for_window(&window)
+                };
+                self.syskeys = keys.map(|mut k| {
+                    k.set_active(window.has_focus());
+                    k
+                });
             }
             self.window = Some(window);
             self.control = Some(control);
@@ -836,6 +875,16 @@ mod app {
                     eprintln!("连接已断开");
                     event_loop.exit();
                 }
+                // 本机 Caps Lock 切换：远程窗口在前台时让对方也切换一次（发完整的按下 + 松开）
+                #[cfg(target_os = "macos")]
+                UserEvent::CapsLock => {
+                    if self.window.as_ref().is_some_and(|w| w.has_focus()) {
+                        if let Some(s) = keymap::to_scancode(KeyCode::CapsLock, false) {
+                            self.send(InputEvent::Key { scancode: s.0, extended: s.1, down: true });
+                            self.send(InputEvent::Key { scancode: s.0, extended: s.1, down: false });
+                        }
+                    }
+                }
                 UserEvent::MicPort(port) => {
                     if self.args.mic && self.mic.is_none() {
                         *self.shared.audio_note.lock().unwrap() = None;
@@ -955,8 +1004,16 @@ mod app {
                 // macOS：系统快捷键被关闭（见 syskeys）时，⌘ 等修饰键的 flagsChanged 不带键码，
                 // winit 只报修饰键状态、不报按键，这里按状态补上修饰键的按下 / 抬起
                 #[cfg(target_os = "macos")]
-                WindowEvent::ModifiersChanged(m) => self.sync_modifiers(m.state()),
+                WindowEvent::ModifiersChanged(m) => {
+                    if std::env::var_os("RC_KEYLOG").is_some() {
+                        eprintln!("MODS {:?}", m.state());
+                    }
+                    self.sync_modifiers(m.state())
+                }
                 WindowEvent::KeyboardInput { event, .. } => {
+                    if std::env::var_os("RC_KEYLOG").is_some() {
+                        eprintln!("KEY {:?} {:?} repeat={}", event.physical_key, event.state, event.repeat);
+                    }
                     let PhysicalKey::Code(code) = event.physical_key else { return };
                     self.handle_key(code, event.state == ElementState::Pressed, event.repeat);
                 }

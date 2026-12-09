@@ -2,6 +2,7 @@
 //!
 //! - macOS：临时关闭系统的全局快捷键（`CGSSetGlobalHotKeyOperatingMode`，未公开但长期稳定，
 //!   Jump Desktop、Moonlight 等也这么做）。这些按键随后像普通按键一样进入窗口。进程退出时系统自动恢复。
+//! - Linux（X11）：独占键盘（XGrabKeyboard），见下面的 imp。
 //! - Windows：低级键盘钩子。只拦 Win 键及其组合、Alt+Tab、Alt+Esc、Ctrl+Esc，拦下后通过回调交给远程窗口；
 //!   其余按键照常走窗口消息。Ctrl+Alt+Del、Win+L 由系统保留，任何程序都拦不了。
 //!
@@ -10,6 +11,7 @@
 use winit::keyboard::KeyCode;
 
 /// 被拦下的按键交给远程窗口：(物理键, 是否按下)。
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub type OnKey = Box<dyn Fn(KeyCode, bool) + Send>;
 
 #[cfg(target_os = "macos")]
@@ -138,18 +140,60 @@ mod imp {
     }
 }
 
-/// Linux：暂不拦截系统快捷键（占位）。
+/// Linux（X11）：远程窗口在前台时用 winit 自己的 X 连接独占键盘（XGrabKeyboard）。
+/// 桌面（GNOME 等）的快捷键靠被动抓取，独占期间都拿不到，按键照常作为窗口事件进来，所以不需要回调。
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::*;
+    use std::ffi::{c_int, c_ulong, c_void};
 
-    pub struct SysKeys;
+    type Grab = unsafe extern "C" fn(*mut c_void, c_ulong, c_int, c_int, c_int, c_ulong) -> c_int;
+    type Ungrab = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int;
+    type Flush = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+    pub struct SysKeys {
+        display: *mut c_void,
+        window: c_ulong,
+        grab: Grab,
+        ungrab: Ungrab,
+        flush: Flush,
+        grabbed: bool,
+        _lib: libloading::Library,
+    }
 
     impl SysKeys {
-        pub fn new(_on_key: OnKey, _window: isize) -> Self {
-            Self
+        /// 不是 X11 窗口（例如 Wayland）时返回 None。
+        pub fn for_window(window: &winit::window::Window) -> Option<Self> {
+            use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+            let RawDisplayHandle::Xlib(d) = window.display_handle().ok()?.as_raw() else { return None };
+            let RawWindowHandle::Xlib(w) = window.window_handle().ok()?.as_raw() else { return None };
+            unsafe {
+                let lib = libloading::Library::new("libX11.so.6").ok()?;
+                Some(Self {
+                    display: d.display?.as_ptr(),
+                    window: w.window,
+                    grab: *lib.get(b"XGrabKeyboard\0").ok()?,
+                    ungrab: *lib.get(b"XUngrabKeyboard\0").ok()?,
+                    flush: *lib.get(b"XFlush\0").ok()?,
+                    grabbed: false,
+                    _lib: lib,
+                })
+            }
         }
-        pub fn set_active(&mut self, _on: bool) {}
+
+        pub fn set_active(&mut self, on: bool) {
+            const GRAB_MODE_ASYNC: c_int = 1;
+            const CURRENT_TIME: c_ulong = 0;
+            unsafe {
+                if on && !self.grabbed {
+                    // 0 = GrabSuccess；窗口还没显示或别的程序正独占时会失败，下次获得焦点再试
+                    self.grabbed = (self.grab)(self.display, self.window, 1, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC, CURRENT_TIME) == 0;
+                } else if !on && self.grabbed {
+                    (self.ungrab)(self.display, CURRENT_TIME);
+                    self.grabbed = false;
+                }
+                (self.flush)(self.display);
+            }
+        }
     }
 }
 
